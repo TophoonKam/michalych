@@ -1,4 +1,5 @@
-"name": "agent-starter",
+{
+  "name": "agent-starter",
   "version": "1.0.0",
   "private": true,
   "description": "Starter template for building AI chat agents on Cloudflare",
