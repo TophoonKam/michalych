@@ -2,8 +2,8 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { createWorkersAI } from "workers-ai-provider";
 import { generateText } from "ai";
 
-type AssistantEnv = Env & { BRAVE_SEARCH_API_KEY?: string };
-type SearchResult = { title?: string; url?: string; description?: string };
+type AssistantEnv = Env & { TAVILY_API_KEY?: string };
+type SearchResult = { title?: string; url?: string; content?: string };
 
 const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
@@ -24,7 +24,7 @@ export class MichalychReview extends WorkerEntrypoint<AssistantEnv> {
   }
 
   async prepareQuery(question: string) {
-    if (!this.env.BRAVE_SEARCH_API_KEY) return "";
+    if (!this.env.TAVILY_API_KEY) return "";
     if (typeof question !== "string" || !question.trim() || question.length > 2000) {
       throw new Error("Invalid question");
     }
@@ -37,26 +37,42 @@ export class MichalychReview extends WorkerEntrypoint<AssistantEnv> {
   }
 
   async searchTechnical(query: string) {
-    if (!this.env.BRAVE_SEARCH_API_KEY) return "Интернет-поиск ещё не подключён.";
+    if (!this.env.TAVILY_API_KEY) return "Интернет-поиск ещё не подключён.";
     if (typeof query !== "string" || !query.trim() || query.length > 250) {
       throw new Error("Invalid search query");
     }
-    const url = new URL("https://api.search.brave.com/res/v1/web/search");
-    url.search = new URLSearchParams({ q: query, search_lang: "ru", count: "6" }).toString();
-    const response = await fetch(url, {
-      headers: { Accept: "application/json", "X-Subscription-Token": this.env.BRAVE_SEARCH_API_KEY },
-      signal: AbortSignal.timeout(8000),
+    const response = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.env.TAVILY_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        query,
+        search_depth: "basic",
+        auto_parameters: false,
+        max_results: 6,
+        include_answer: false,
+        include_raw_content: false,
+      }),
+      signal: AbortSignal.timeout(10000),
     });
+    if (response.status === 429 || response.status === 432 || response.status === 433) {
+      return "Поиск временно недоступен. Проверь лимиты Tavily или повтори позже.";
+    }
+    if (response.status === 401 || response.status === 403) {
+      return "Tavily не принял ключ. Попроси администратора проверить настройки поиска.";
+    }
     if (!response.ok) throw new Error("Search API request failed");
-    const data = await response.json<{ web?: { results?: SearchResult[] } }>();
-    const sources = (data.web?.results ?? [])
+    const data = await response.json<{ results?: SearchResult[] }>();
+    const sources = (data.results ?? [])
       .filter(item => typeof item.url === "string" && /^https:\/\//i.test(item.url))
       .slice(0, 6)
       .map((item, index) => ({
         index: index + 1,
         title: String(item.title ?? "").replace(/\s+/gu, " ").slice(0, 180),
         url: item.url!,
-        description: String(item.description ?? "").slice(0, 650),
+        description: String(item.content ?? "").slice(0, 650),
       }));
     if (!sources.length) return "По этому запросу не нашёл источников. Уточни материал, марку изделия или обозначение стандарта.";
     const answer = await this.write(
